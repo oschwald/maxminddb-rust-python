@@ -25,9 +25,21 @@ EMPTY_METADATA_PATHS = [
 UNREACHABLE_CORRUPTION = (
     DATA_DIR / "bad-data" / "libmaxminddb" / "libmaxminddb-corrupt-search-tree.mmdb"
 )
+# These databases test where the data section ends and are valid. The
+# bad-data README gives the record a lookup of 1.2.3.4 should return.
+VALID_DATA_SECTION_RECORDS: dict[str, object] = {
+    "libmaxminddb-data-section-empty.mmdb": None,
+    "libmaxminddb-data-section-1-byte.mmdb": {},
+    "libmaxminddb-data-section-2-bytes.mmdb": "a",
+    "libmaxminddb-data-ends-at-metadata-marker.mmdb": b"ab",
+    "libmaxminddb-data-contains-metadata-marker.mmdb": b"\xab\xcd\xefMaxMind.com",
+}
+VALID_DATA_SECTION_PATHS = [
+    DATA_DIR / "bad-data" / "libmaxminddb" / name for name in VALID_DATA_SECTION_RECORDS
+]
 BAD_DATA_PATHS = sorted(
     set((DATA_DIR / "bad-data").rglob("*.mmdb"))
-    - {*EMPTY_METADATA_PATHS, UNREACHABLE_CORRUPTION}
+    - {*EMPTY_METADATA_PATHS, *VALID_DATA_SECTION_PATHS, UNREACHABLE_CORRUPTION}
 )
 # The metadata must not repeat a key. The Rust crate rejects a repeated
 # top-level key, but it keeps one value of a repeated language key in the
@@ -37,6 +49,35 @@ REPEATED_DESCRIPTION_KEY = (
     / "bad-data"
     / "libmaxminddb"
     / "libmaxminddb-repeated-description-key.mmdb"
+)
+# The bad-data README says these databases open but a lookup of the address
+# fails. The last one's record points at the metadata marker. The README asks
+# for a corrupt search tree error there, but this reader raises every lookup
+# error with the official reader's bad-data message, as libmaxminddb before
+# 1.14 does for a record that points outside the data section.
+LOOKUP_FAILURES = {
+    "libmaxminddb-data-section-truncated-size.mmdb": "1.2.3.4",
+    "libmaxminddb-data-extends-into-metadata-marker.mmdb": "1.2.3.4",
+    "libmaxminddb-pointer-into-metadata.mmdb": "1.2.3.4",
+    "libmaxminddb-boolean-size-2.mmdb": "1.2.3.4",
+    "libmaxminddb-record-points-at-metadata-marker.mmdb": "128.0.0.1",
+}
+# The bad-data README says readers should not open these databases.
+OPEN_FAILURES = [
+    "libmaxminddb-no-data-separator.mmdb",
+    "libmaxminddb-short-data-separator.mmdb",
+    "libmaxminddb-no-search-tree.mmdb",
+    "libmaxminddb-metadata-truncated-size.mmdb",
+]
+# Every lookup in this IPv4 database uses all 32 bits and still ends on a
+# search node, so it should fail. Iteration already fails, but the Rust crate's
+# lookup reports the address as not found. Strict, so the test fails once the
+# crate returns an error.
+SEARCH_TREE_DEEPER_THAN_ADDRESS = (
+    DATA_DIR
+    / "bad-data"
+    / "libmaxminddb"
+    / "libmaxminddb-search-tree-deeper-than-address.mmdb"
 )
 IP = "1.2.3.4"
 
@@ -89,6 +130,69 @@ def read_bad_database(path: Path, mode: int) -> None:
         # Also exercise corruption outside the individual lookup paths.
         for _network, _record in reader:
             pass
+
+
+@pytest.mark.parametrize("path", VALID_DATA_SECTION_PATHS, ids=lambda path: path.name)
+def test_data_section_boundaries_are_valid(path: Path, mode: int) -> None:
+    expected = VALID_DATA_SECTION_RECORDS[path.name]
+    with open_reader(path, mode) as reader:
+        assert reader.get(IP) == expected
+        records = [record for _network, record in reader]
+        if expected is None:
+            assert records == []
+        else:
+            assert records
+            assert all(record == expected for record in records)
+
+
+@pytest.mark.parametrize(("name", "ip"), LOOKUP_FAILURES.items())
+def test_lookup_of_bad_record_fails(name: str, ip: str, mode: int) -> None:
+    path = DATA_DIR / "bad-data" / "libmaxminddb" / name
+    with (
+        open_reader(path, mode) as reader,
+        pytest.raises(
+            maxminddb.InvalidDatabaseError,
+            match="contains bad data",
+        ),
+    ):
+        reader.get(ip)
+
+
+@pytest.mark.parametrize("name", OPEN_FAILURES)
+def test_open_of_bad_database_fails(name: str, mode: int) -> None:
+    path = DATA_DIR / "bad-data" / "libmaxminddb" / name
+    with (
+        pytest.raises(maxminddb.InvalidDatabaseError, match="valid MaxMind DB file"),
+        open_reader(path, mode),
+    ):
+        pass
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=pytest.fail.Exception,
+    reason="The Rust crate reports a lookup that ends on a search node as not found.",
+)
+@pytest.mark.parametrize(
+    "method", ["get", "get_with_prefix_len", "get_path", "get_many", "get_many_path"]
+)
+@pytest.mark.parametrize("ip", ["1.2.3.4", "128.0.0.1"])
+def test_search_tree_deeper_than_address_fails_lookup(
+    method: str, ip: str, mode: int
+) -> None:
+    if method == "get_path":
+        args: tuple[object, ...] = (ip, ())
+    elif method == "get_many":
+        args = ([ip],)
+    elif method == "get_many_path":
+        args = ([ip], ())
+    else:
+        args = (ip,)
+    with (
+        open_reader(SEARCH_TREE_DEEPER_THAN_ADDRESS, mode) as reader,
+        pytest.raises(maxminddb.InvalidDatabaseError),
+    ):
+        getattr(reader, method)(*args)
 
 
 @pytest.mark.parametrize("path", EMPTY_METADATA_PATHS, ids=lambda path: path.name)
