@@ -32,6 +32,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `None`, raises `ValueError` rather than `TypeError`.
 - An iterator over a reader now stops after it raises `InvalidDatabaseError`,
   as in `maxminddb` 3.3.0.
+- The package now uses version 0.34.0 of the Rust `maxminddb` crate. Opening a
+  database whose metadata `description` map repeats a language key now raises
+  `InvalidDatabaseError`. It previously kept the last description. Lookups and
+  iteration now raise `InvalidDatabaseError` for a map key stored as bytes,
+  which was decoded as a string, and for a value with extended type byte 0,
+  which was decoded as an empty map. A database without the optional
+  `languages` metadata key now opens, and `Metadata.languages` is an empty
+  list. It previously raised `InvalidDatabaseError`. A lookup that uses every
+  address bit without reaching a record, as in a corrupt search tree, now
+  raises `InvalidDatabaseError`, as in `maxminddb` 3.3.0. It previously
+  returned `None`.
 - The documentation no longer claims 100% API compatibility with `maxminddb`.
   `MIGRATION.md` now lists the known differences, and its sed recipe imports
   `maxminddb_rust as maxminddb` so that later `maxminddb.` uses keep working.
