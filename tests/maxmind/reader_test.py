@@ -699,7 +699,6 @@ class BaseTestReader(unittest.TestCase):
 
     def test_invalid_metadata_is_rejected(self) -> None:
         cases: dict[str, dict[str, object]] = {
-            "missing languages": {"languages": None},
             "missing description": {"description": None},
             "string node_count": {"node_count": "1"},
             "double node_count": {"node_count": 1.5},
@@ -712,7 +711,8 @@ class BaseTestReader(unittest.TestCase):
             "integer database_type": {"database_type": 5},
             "ip_version 5": {"ip_version": 5},
             "binary_format_major_version 3": {"binary_format_major_version": 3},
-            # The Rust crate accepts a build_epoch of 0, which upstream rejects.
+            # The Rust crate accepts a build_epoch of 0 and a missing languages
+            # key, which upstream rejects.
             "binary_format_minor_version too large": {
                 "binary_format_minor_version": 2**16,
             },
@@ -728,6 +728,15 @@ class BaseTestReader(unittest.TestCase):
                         open_database(str(path), self.mode),
                     ):
                         pass
+
+    def test_missing_languages_is_accepted(self) -> None:
+        # Known difference: upstream rejects a database without the
+        # languages key. The Rust crate opens it with no languages.
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "missing-languages.mmdb"
+            path.write_bytes(_database_with_metadata(languages=None))
+            with open_database(str(path), self.mode) as reader:
+                self.assertEqual(reader.metadata().languages, [])
 
     def test_metadata_that_does_not_decode_is_rejected(self) -> None:
         cases = {
@@ -769,11 +778,12 @@ class BaseTestReader(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "too-deep.mmdb"
             path.write_bytes(_database(tuple(records), ip_version=4))
-            with (
-                open_database(str(path), self.mode) as reader,
-                self.assertRaisesRegex(InvalidDatabaseError, _CORRUPT_TREE),
-            ):
-                list(reader)
+            with open_database(str(path), self.mode) as reader:
+                with self.assertRaisesRegex(InvalidDatabaseError, _CORRUPT_TREE):
+                    list(reader)
+                with self.assertRaises(InvalidDatabaseError):
+                    # Only the all-zero address walks the whole left spine.
+                    reader.get("0.0.0.0")  # noqa: S104
 
     @unittest.expectedFailure
     def test_record_that_points_to_the_root_is_rejected(self) -> None:
@@ -1020,10 +1030,8 @@ class BaseTestReader(unittest.TestCase):
         self.assertEqual(data.count(b"\x42ip"), 1)
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "non-string-map-key.mmdb"
-            # Change the key type from string (0x42) to uint16. Known
-            # difference: the Rust reader decodes a bytes (0x82) key as a
-            # string, so that case is not checked here.
-            for ctrl in (b"\xa2",):
+            # Change the key type from string (0x42) to bytes or uint16.
+            for ctrl in (b"\x82", b"\xa2"):
                 path.write_bytes(data.replace(b"\x42ip", ctrl + b"ip"))
                 with (
                     self.subTest(ctrl=ctrl.hex()),
@@ -1034,15 +1042,17 @@ class BaseTestReader(unittest.TestCase):
                     reader.get(self.ipf("1.1.1.1"))
 
     def test_extended_type_byte_0(self) -> None:
-        # The pure Python reader rejects extended type byte 0. The bundled
-        # libmaxminddb does not check this byte, so the C extension decodes it
-        # as an empty map. If the bundled libmaxminddb starts to reject it,
-        # update HISTORY.rst too. A system libmaxminddb can already reject it.
+        # The Rust crate rejects extended type byte 0, as upstream's pure
+        # Python reader does. Upstream's C extension decodes it as an empty
+        # map, because the bundled libmaxminddb does not check this byte.
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "extended-type-byte-0.mmdb"
             path.write_bytes(_database((17, 17), ip_version=4, data=b"\x00\x00"))
-            with open_database(str(path), self.mode) as reader:
-                self.assertEqual(reader.get(self.ipf("1.1.1.1")), {})
+            with (
+                open_database(str(path), self.mode) as reader,
+                self.assertRaisesRegex(InvalidDatabaseError, "contains bad data"),
+            ):
+                reader.get(self.ipf("1.1.1.1"))
 
     def test_too_many_constructor_args(self) -> None:
         with self.assertRaises(TypeError):
