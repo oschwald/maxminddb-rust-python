@@ -150,7 +150,7 @@ backend; it uses the same Rust memory-mapped reader as `MODE_MMAP`.
 
 ### Known Differences
 
-These differences from the official `maxminddb` 3.3.0 package are deliberate:
+This package differs from the official `maxminddb` 3.3.0 package in these ways:
 
 - There are no `maxminddb.errors`, `maxminddb.const`, `maxminddb.types`,
   `maxminddb.reader`, `maxminddb.decoder` or `maxminddb.extension`
@@ -164,11 +164,14 @@ These differences from the official `maxminddb` 3.3.0 package are deliberate:
   of raising `ValueError`.
 - IPv4 addresses with leading zeros, such as `01.1.1.1`, raise `ValueError`.
   The official C extension accepts them; its pure Python reader rejects them.
+- A value with extended type byte 0 raises `InvalidDatabaseError`. The
+  official C extension decodes it as an empty map; its pure Python reader
+  rejects it.
 - Error messages for corrupt databases differ, and some come from the Rust
   `maxminddb` crate. The exception types are the same.
 - A database with a `build_epoch` of 0 opens without an error.
-- A map key stored as bytes rather than as a string is decoded as a string
-  instead of raising `InvalidDatabaseError`.
+- A database whose metadata has no `languages` key opens without an error, and
+  `Metadata.languages` is an empty list.
 - When iterating a corrupt database whose search tree points back to its root,
   the iterator can return some networks before it raises
   `InvalidDatabaseError`.
