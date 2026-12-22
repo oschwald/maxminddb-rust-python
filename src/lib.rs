@@ -277,6 +277,15 @@ fn convert_prefix_len(queried_ip: IpAddr, network: ipnetwork::IpNetwork) -> usiz
 /// Supports memory-mapped files (MODE_AUTO/MODE_MMAP/MODE_MMAP_EXT) and read-file
 /// modes (MODE_FILE/MODE_MEMORY/MODE_FD). MODE_AUTO memory-maps a path and reads
 /// a binary file object into memory.
+///
+/// Iterating over a Reader raises InvalidDatabaseError if it finds corrupt
+/// data or visits too many search tree nodes. The iterator then stops.
+///
+/// A crafted database of tens of megabytes can block one step for many
+/// seconds. Ctrl-C cannot interrupt that step, and other Python threads wait
+/// for it. On free-threaded Python, they can still wait, for example for a
+/// garbage collection. Iterate over an untrusted database in a separate
+/// process that you can stop.
 #[pyclass(module = "maxminddb_rust")]
 struct Reader {
     reader: ArcSwapOption<ReaderSource>,
@@ -583,11 +592,19 @@ impl Reader {
     /// ipaddress.IPv6Network objects. Threads can share one iterator. Each
     /// network is then yielded to only one of them.
     ///
+    /// A crafted database of tens of megabytes can block one step for many
+    /// seconds. Ctrl-C cannot interrupt that step, and other Python threads wait
+    /// for it. On free-threaded Python, they can still wait, for example for a
+    /// garbage collection. Iterate over an untrusted database in a separate
+    /// process that you can stop.
+    ///
     /// Returns:
     ///     An iterator yielding tuples of (network, record) for each entry.
     ///
     /// Raises:
     ///     ValueError: If the database has been closed.
+    ///     InvalidDatabaseError: If iteration finds corrupt data or visits too
+    ///         many search tree nodes. The iterator then stops.
     ///
     /// Example:
     ///     >>> reader = maxminddb_rust.open_database('/path/to/GeoLite2-Country.mmdb')

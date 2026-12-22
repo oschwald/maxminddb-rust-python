@@ -111,6 +111,15 @@ class Reader:
     read-file modes (MODE_FILE/MODE_MEMORY/MODE_FD). MODE_AUTO memory-maps a
     path and reads a binary file object into memory, and MODE_MMAP_EXT uses
     the same Rust memory-mapped reader as MODE_MMAP.
+
+    Iterating over a Reader raises InvalidDatabaseError if it finds corrupt
+    data or visits too many search tree nodes. The iterator then stops.
+
+    A crafted database of tens of megabytes can block one step for many
+    seconds. Ctrl-C cannot interrupt that step, and other Python threads wait
+    for it. On free-threaded Python, they can still wait, for example for a
+    garbage collection. Iterate over an untrusted database in a separate
+    process that you can stop.
     """
 
     def __new__(cls, database: _Database, mode: int = ...) -> Reader:
@@ -305,11 +314,19 @@ class Reader:
         ipaddress.IPv6Network objects. Threads can share one iterator. Each
         network is then yielded to only one of them.
 
+        A crafted database of tens of megabytes can block one step for many
+        seconds. Ctrl-C cannot interrupt that step, and other Python threads wait
+        for it. On free-threaded Python, they can still wait, for example for a
+        garbage collection. Iterate over an untrusted database in a separate
+        process that you can stop.
+
         Yields:
             Tuples of (network, record) for each entry in the database.
 
         Raises:
             ValueError: If the database has been closed.
+            InvalidDatabaseError: If iteration finds corrupt data or visits too
+                many search tree nodes. The iterator then stops.
 
         """
 

@@ -12,6 +12,8 @@ import pytest
 
 import maxminddb_rust
 
+from .decode_error_test import TRUE, database
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -339,4 +341,49 @@ with maxminddb_rust.open_database(sys.argv[1]) as reader:
     db_path = Path(__file__).parent / "data" / "test-data" / "GeoIP2-City-Test.mmdb"
     subprocess.run(  # noqa: S603 - Fixed argument vector; no shell.
         [sys.executable, "-c", code, str(db_path)], check=True, timeout=60
+    )
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [maxminddb_rust.MODE_MMAP, maxminddb_rust.MODE_MEMORY],
+    ids=["mmap", "memory"],
+)
+@pytest.mark.parametrize(
+    ("record", "statement"),
+    [
+        (None, "next(iterator)"),
+        (None, "list(iterator)"),
+        (None, "for _ in iterator: pass"),
+        (TRUE, "for _ in iterator: pass"),
+    ],
+    ids=["next", "list", "for", "for-with-data"],
+)
+def test_iteration_of_shared_subtrees_is_limited(
+    record: bytes | None, statement: str, mode: int, tmp_path: Path
+) -> None:
+    # The tree has 128 nodes and 2**128 networks. A call into the extension
+    # that never returns also blocks Python signal handlers, so only a
+    # subprocess with a timeout can report a hang.
+    code = f"""
+import sys
+
+import maxminddb_rust
+
+with maxminddb_rust.open_database(sys.argv[1], int(sys.argv[2])) as reader:
+    iterator = iter(reader)
+    try:
+        {statement}
+    except maxminddb_rust.InvalidDatabaseError as err:
+        assert "visited too many search tree nodes" in str(err), err
+    else:
+        raise AssertionError("iteration ended without an error")
+    assert next(iterator, None) is None
+"""
+    db_path = tmp_path / "shared-subtrees.mmdb"
+    db_path.write_bytes(database(record, node_count=128, ip_version=6).getvalue())
+    subprocess.run(  # noqa: S603 - Fixed argument vector; no shell.
+        [sys.executable, "-c", code, str(db_path), str(int(mode))],
+        check=True,
+        timeout=60,
     )
