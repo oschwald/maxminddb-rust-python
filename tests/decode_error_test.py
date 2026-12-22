@@ -73,11 +73,19 @@ def array(*values: bytes) -> bytes:
 TRUE = control(BOOLEAN, 1)
 
 
-def database(record: bytes) -> io.BytesIO:
-    """Build an IPv4 database whose every address maps to `record`."""
-    node_count = 1
-    # Both records of the one node point to the start of the data section.
-    data_pointer = (node_count + 16).to_bytes(3, "big")
+def database(
+    record: bytes | None, *, node_count: int = 1, ip_version: int = 4
+) -> io.BytesIO:
+    """Build a database whose every address maps to `record`, or to no data.
+
+    Both records of each node point to the next node, so the tree has
+    `node_count` levels and 2**node_count networks.
+    """
+    # The last node points to the start of the data section, or to no data.
+    leaf = node_count if record is None else node_count + 16
+    tree = b"".join(
+        child.to_bytes(3, "big") * 2 for child in [*range(1, node_count), leaf]
+    )
     metadata = mapping(
         {
             "binary_format_major_version": uint(UINT16, 2),
@@ -85,14 +93,14 @@ def database(record: bytes) -> io.BytesIO:
             "build_epoch": uint(UINT64, 0),
             "database_type": string("Test"),
             "description": mapping({}),
-            "ip_version": uint(UINT16, 4),
+            "ip_version": uint(UINT16, ip_version),
             "languages": array(),
             "node_count": uint(UINT32, node_count),
             "record_size": uint(UINT16, 24),
         }
     )
     return io.BytesIO(
-        data_pointer * 2 + bytes(16) + record + b"\xab\xcd\xefMaxMind.com" + metadata
+        tree + bytes(16) + (record or b"") + b"\xab\xcd\xefMaxMind.com" + metadata
     )
 
 

@@ -32,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `None`, raises `ValueError` rather than `TypeError`.
 - An iterator over a reader now stops after it raises `InvalidDatabaseError`,
   as in `maxminddb` 3.3.0.
-- The package now uses version 0.34.0 of the Rust `maxminddb` crate. Opening a
+- The package now uses version 0.34.1 of the Rust `maxminddb` crate. Opening a
   database whose metadata `description` map repeats a language key now raises
   `InvalidDatabaseError`. It previously kept the last description. Lookups and
   iteration now raise `InvalidDatabaseError` for a map key stored as bytes,
@@ -85,6 +85,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   error's `__cause__` is the `UnicodeDecodeError`. Iteration errors set the
   `UnicodeDecodeError` as their own `__cause__`. The exception messages are
   unchanged.
+- Iterating over a `Reader` now raises `InvalidDatabaseError` after it visits
+  more than 128 times as many search tree nodes as the database has, or
+  1,048,576 nodes if that is larger. A small corrupt database whose branches
+  share nodes could previously keep `next()` running without end. That call
+  held the GIL and ignored Ctrl-C. A valid database in which very many
+  branches share nodes can also reach the limit. A crafted database of tens of
+  megabytes can still block one `next()` call for many seconds.
 
 ### Removed
 
