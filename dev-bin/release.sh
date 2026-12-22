@@ -19,7 +19,7 @@ date="${BASH_REMATCH[2]}"
 notes_raw="${BASH_REMATCH[3]}"
 
 # Extract notes until the next version heading or [Unreleased] or end
-notes="$(echo "$notes_raw" | sed -n -e '/^## \[/q;p')"
+notes="$(echo "$notes_raw" | sed -n -e '/^## \[/,$d;p')"
 
 if [[ "$date" !=  $(date +"%Y-%m-%d") ]]; then
     echo "$date is not today!"
