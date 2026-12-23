@@ -21,10 +21,10 @@ extension:
 
 | Operation                                  | maxminddb-rust | maxminddb (C) | Speedup |
 | ------------------------------------------ | -------------: | ------------: | ------: |
-| Full record, `get()`                       |        555,240 |       325,601 |    1.7x |
-| One field, `get_path()` vs `get()` + index |      4,040,362 |       321,567 |   12.6x |
-| Iterate networks                           |        624,090 |       287,401 |    2.2x |
-| `get()` on 8 threads, free-threaded 3.14t  |      3,017,043 |     2,040,533 |    1.5x |
+| Full record, `get()`                       |        630,487 |       310,446 |    2.0x |
+| One field, `get_path()` vs `get()` + index |      4,796,259 |       298,706 |   16.1x |
+| Iterate networks                           |        668,487 |       257,259 |    2.6x |
+| `get()` on 8 threads, free-threaded 3.14t  |      3,228,504 |     1,980,902 |    1.6x |
 
 The values are operations per second with the GeoLite2 City database and
 Python 3.14 on one machine. Results depend on the database, the lookup pattern,
