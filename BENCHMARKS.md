@@ -8,11 +8,11 @@ To measure your own workload, run
 ## Summary
 
 - Compared with the C extension of the official `maxminddb` package,
-  maxminddb-rust is 1.7x faster for full-record lookups, 2.2x faster for
-  iteration, and 12.6x faster for one field with `get_path()`, on GeoLite2
+  maxminddb-rust is 2.0x faster for full-record lookups, 2.6x faster for
+  iteration, and 16.1x faster for one field with `get_path()`, on GeoLite2
   City.
-- The pure Python reader in the official package is about 10 times slower than
-  its C extension. The default mode uses it only if the C extension is not
+- The pure Python reader in the official package is about 8 to 10 times slower
+  than its C extension. The default mode uses it only if the C extension is not
   available.
 - maxminddb-zig returns read-only mappings and string networks. Its `query()`
   lookups cache decoded records, and its iterator reuses record objects. When
@@ -24,9 +24,9 @@ To measure your own workload, run
 
 | Package                                                       | Version | Implementation                          |
 | ------------------------------------------------------------- | ------- | --------------------------------------- |
-| [maxminddb-rust](https://pypi.org/project/maxminddb-rust/)    | 0.9.0   | Rust                                    |
-| [maxminddb](https://pypi.org/project/maxminddb/), C extension | 3.2.0   | C (`MODE_MMAP_EXT`)                     |
-| [maxminddb](https://pypi.org/project/maxminddb/), pure Python | 3.2.0   | Python (`MODE_MMAP`)                    |
+| [maxminddb-rust](https://pypi.org/project/maxminddb-rust/)    | 0.10.0  | Rust                                    |
+| [maxminddb](https://pypi.org/project/maxminddb/), C extension | 3.3.0   | C (`MODE_MMAP_EXT`)                     |
+| [maxminddb](https://pypi.org/project/maxminddb/), pure Python | 3.3.0   | Python (`MODE_MMAP`)                    |
 | [maxminddb-zig](https://pypi.org/project/maxminddb-zig/)      | 0.1.0   | Zig, with `lookup()` and with `query()` |
 
 The default mode, `MODE_AUTO`, uses the C extension when it is available. The
@@ -40,17 +40,17 @@ official C extension.
 
 | Case     |               rust | official-c |    official-py |               zig |         zig-query |
 | -------- | -----------------: | ---------: | -------------: | ----------------: | ----------------: |
-| get      |    555,240 (1.71x) |    325,601 | 28,970 (0.09x) |   305,364 (0.94x) |   441,289 (1.36x) |
-| get_path | 4,040,362 (12.56x) |    321,567 | 28,382 (0.09x) |   696,252 (2.17x) | 1,020,913 (3.17x) |
-| iterate  |    624,090 (2.17x) |    287,401 | 27,127 (0.09x) | 1,180,510 (4.11x) |                 - |
+| get      |    630,487 (2.03x) |    310,446 | 32,119 (0.10x) |   264,789 (0.85x) |   444,828 (1.43x) |
+| get_path | 4,796,259 (16.06x) |    298,706 | 31,718 (0.11x) |   627,007 (2.10x) | 1,054,774 (3.53x) |
+| iterate  |    668,487 (2.60x) |    257,259 | 30,156 (0.12x) | 1,057,057 (4.11x) |                 - |
 
 ### GeoLite2 Country, one thread
 
 | Case     |               rust | official-c |    official-py |               zig |         zig-query |
 | -------- | -----------------: | ---------: | -------------: | ----------------: | ----------------: |
-| get      |  1,180,475 (2.30x) |    513,148 | 44,488 (0.09x) |   472,697 (0.92x) | 2,070,480 (4.03x) |
-| get_path | 5,504,446 (10.99x) |    501,046 | 44,832 (0.09x) |   880,541 (1.76x) | 2,890,290 (5.77x) |
-| iterate  |  1,078,390 (2.54x) |    425,302 | 45,842 (0.11x) | 2,771,110 (6.52x) |                 - |
+| get      |  1,297,654 (2.80x) |    463,048 | 48,309 (0.10x) |   391,973 (0.85x) | 1,932,792 (4.17x) |
+| get_path | 6,360,326 (14.54x) |    437,347 | 47,670 (0.11x) |   763,795 (1.75x) | 2,667,865 (6.10x) |
+| iterate  |  1,137,912 (3.00x) |    379,866 | 49,907 (0.13x) | 2,689,628 (7.08x) |                 - |
 
 ### Threads on free-threaded Python 3.14t
 
@@ -59,10 +59,10 @@ lookups per second across all threads.
 
 | Threads |        `get` rust | `get` official-c |    `get_path` rust | `get_path` official-c |
 | ------: | ----------------: | ---------------: | -----------------: | --------------------: |
-|       1 |   485,076 (1.62x) |          300,089 | 3,716,339 (12.80x) |               290,284 |
-|       2 |   898,343 (1.61x) |          558,208 |  5,158,257 (9.25x) |               557,765 |
-|       4 | 1,694,272 (1.55x) |        1,094,045 |  8,453,696 (7.93x) |             1,065,534 |
-|       8 | 3,017,043 (1.48x) |        2,040,533 |  8,443,275 (4.39x) |             1,923,663 |
+|       1 |   533,835 (1.73x) |          307,722 | 4,304,672 (14.37x) |               299,635 |
+|       2 | 1,027,154 (1.79x) |          575,178 |  5,255,689 (9.49x) |               553,850 |
+|       4 | 1,894,116 (1.70x) |        1,114,588 |  7,842,752 (7.20x) |             1,089,783 |
+|       8 | 3,228,504 (1.63x) |        1,980,902 |  8,332,941 (4.37x) |             1,905,908 |
 
 maxminddb-zig 0.1.0 is not included. It ends with an illegal instruction
 (SIGILL) when it opens a database on free-threaded Python 3.14t.
@@ -99,10 +99,10 @@ then contend on it.
 - **Values**: each sample is the best of 3 passes over the addresses, after one
   warm-up pass. Each value is the median of 5 samples, or 3 for the thread
   results.
-- **Databases**: GeoLite2 City and GeoLite2 Country, built on November 6, 2026.
-- **Machine**: Intel Core Ultra 7 265K, Ubuntu 26.10, Linux 7.3, `powersave`
-  CPU frequency governor.
-- **Python**: CPython 3.14.8, and free-threaded CPython 3.14.3 for the thread
+- **Databases**: GeoLite2 City and GeoLite2 Country, built on December 18, 2026.
+- **Machine**: Intel Core Ultra 7 265K, Ubuntu 26.04 container, Linux 7.3,
+  `powersave` CPU frequency governor.
+- **Python**: CPython 3.14.11, and its free-threaded build for the thread
   results.
 
 ## Run the benchmarks
