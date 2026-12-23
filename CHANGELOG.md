@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.10.0] - 2026-12-23
 
 ### Added
 
@@ -56,9 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Records with four-byte data pointers that use the control bytes 0x3D to 0x3F
   are now read correctly. Lookups and iteration could previously return a wrong
   value without an error, or raise `InvalidDatabaseError`.
-- Iteration no longer leaves out IPv6 networks that share a data record with
-  the start of the IPv4 subtree. They were previously missing without an error.
-  Lookups were not affected.
+- Iteration no longer leaves out IPv6 networks when one data record covers all
+  IPv4 addresses and those networks share it. They were previously missing
+  without an error. Lookups were not affected.
 - Wheels no longer install `py.typed` and `maxminddb_rust.pyi` directly into
   `site-packages`. The type stub and `py.typed` marker are still installed in
   the `maxminddb_rust` package. A top-level `py.typed` could be removed when
@@ -402,6 +402,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Python 3.8+
 - CPython implementation
 
+[0.10.0]: https://github.com/oschwald/maxminddb-rust-python/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/oschwald/maxminddb-rust-python/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/oschwald/maxminddb-rust-python/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/oschwald/maxminddb-rust-python/compare/v0.7.0...v0.8.0
