@@ -53,6 +53,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Records with four-byte data pointers that use the control bytes 0x3D to 0x3F
+  are now read correctly. Lookups and iteration could previously return a wrong
+  value without an error, or raise `InvalidDatabaseError`.
+- Iteration no longer leaves out IPv6 networks that share a data record with
+  the start of the IPv4 subtree. They were previously missing without an error.
+  Lookups were not affected.
 - Wheels no longer install `py.typed` and `maxminddb_rust.pyi` directly into
   `site-packages`. The type stub and `py.typed` marker are still installed in
   the `maxminddb_rust` package. A top-level `py.typed` could be removed when
