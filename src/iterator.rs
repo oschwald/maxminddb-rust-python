@@ -1,11 +1,12 @@
 use crate::{
     decode::{take_decode_failure, PyDecodedValue},
-    maxminddb_crate::{self, MaxMindDbError, Within, WithinOptions},
+    maxminddb_crate::{self, MaxMindDbError, Within, WithinOptions, WithinStep},
     InvalidDatabaseError, ReaderSource,
 };
 use memmap2::Mmap;
 use pyo3::{
     exceptions::{PyAttributeError, PyRuntimeError, PyTypeError, PyValueError},
+    ffi,
     prelude::*,
     sync::{MutexExt, PyOnceLock},
     types::{PyDict, PyList, PyTuple, PyType},
@@ -18,7 +19,49 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, TryLockError,
     },
+    time::{Duration, Instant},
 };
+
+/// How long a thread iterates before it lets other Python code run.
+const YIELD_INTERVAL: Duration = Duration::from_millis(8);
+
+/// How many switch intervals a thread iterates before it releases the GIL. A
+/// waiting thread wakes once per switch interval. With a whole number, the
+/// thread that released the GIL last would wake at each release and take the
+/// GIL again before other threads. With more than 2, a thread that waits for
+/// `list(reader)` on Python 3.12 can spend its whole turn on the garbage
+/// collection of the new records.
+const SWITCH_INTERVALS_PER_RELEASE: f64 = 1.7;
+
+/// How long a thread stays outside `__next__`, in switch intervals, before it
+/// starts a new release interval. It then waited for the GIL, was idle, or ran
+/// code of its own.
+const SWITCH_INTERVALS_PER_GIL_WAIT: f64 = 0.8;
+
+/// The most time outside `__next__` that does not start a new release interval.
+const MAX_GIL_WAIT_GAP: Duration = Duration::from_millis(4);
+
+/// How long a thread stays detached so a waiting thread can take the GIL,
+/// even if its switch-interval timer has not expired yet.
+const GIL_RELEASE_TIME: Duration = Duration::from_micros(100);
+
+/// How many networks a thread returns before it reads the clock, unless it
+/// times each one. In a crafted database, the search for each one can use
+/// almost all of `VISIT_BUDGET`.
+const NETWORKS_PER_CLOCK_READ: usize = 16;
+
+/// A network that takes longer than this makes the thread time each one.
+/// `NETWORKS_PER_CLOCK_READ` faster ones take less than `MAX_GIL_WAIT_GAP`.
+const SLOW_NETWORK: Duration = Duration::from_micros(250);
+
+/// How many long gaps a thread accepts as time outside `__next__` after it
+/// measured such a gap. The caller then runs Python code between networks, so
+/// Python itself lets other threads run.
+const ACCEPTED_GAPS: u8 = 8;
+
+/// How many search tree nodes one step can visit before it pauses. A normal
+/// database needs far fewer to find the next network.
+const VISIT_BUDGET: u64 = 10_000;
 
 /// Iterator for Reader that yields `(network, record)` tuples.
 ///
@@ -32,6 +75,8 @@ pub(crate) struct ReaderIterator {
     /// does and as the official package's iterators do. It is read and set
     /// only while `iter` is locked.
     failed: AtomicBool,
+    /// `sys.getswitchinterval`, or `None` if the GIL is disabled.
+    get_switch_interval: Option<Py<PyAny>>,
 }
 
 impl ReaderIterator {
@@ -63,17 +108,119 @@ impl ReaderIterator {
         })?;
 
         let cache = IpaddressCache::new(py)?;
+        let sys = SysFunctions::get(py)?;
+        let gil_enabled = match &sys.is_gil_enabled {
+            Some(is_gil_enabled) => is_gil_enabled.call0(py)?.extract(py)?,
+            None => true,
+        };
+        let get_switch_interval = gil_enabled.then(|| sys.get_switch_interval.clone_ref(py));
 
         Ok(Self {
             iter: Mutex::new(iter),
             cache,
             failed: AtomicBool::new(false),
+            get_switch_interval,
         })
     }
 
-    /// Advance the shared iterator. Holds the lock only for the Rust
-    /// iteration and decoding, not while the network objects are built.
+    /// Return the next network, and let other Python code run at intervals. A
+    /// caller such as `list()` runs no Python code between networks, so Python
+    /// would otherwise run signal handlers and other threads only after the
+    /// last one.
     fn next_item(&self, py: Python<'_>) -> PyResult<Option<WithinResult>> {
+        // The other code can raise or use this iterator, so yield only between
+        // steps, when no lock is held and no network would be lost.
+        match UNTIL_CLOCK_READ.get() {
+            0 => {
+                let now = Instant::now();
+                self.note_time_outside(py, now)?;
+                self.yield_if_due(py, now)?;
+            }
+            count => UNTIL_CLOCK_READ.set(count - 1),
+        }
+        loop {
+            match self.step(py)? {
+                Step::Item(item) => return Ok(Some(item)),
+                Step::Paused => self.yield_if_due(py, Instant::now())?,
+                Step::Done => return Ok(None),
+            }
+        }
+    }
+
+    /// Start a new release interval if the thread was outside `__next__` for so
+    /// long that other threads could run.
+    fn note_time_outside(&self, py: Python<'_>, now: Instant) -> PyResult<()> {
+        let mut times = YIELD_TIMES.get().unwrap_or(YieldTimes::new(now));
+        let gap = now.saturating_duration_since(times.clock_read);
+        if gap >= SLOW_NETWORK && gap >= self.gil_wait_gap(py)? {
+            times.run_start = now;
+            if times.time_each_network {
+                times.time_each_network = false;
+                times.accepted_gaps = ACCEPTED_GAPS;
+            } else if times.accepted_gaps > 0 {
+                times.accepted_gaps -= 1;
+            } else {
+                // The gap can also be time spent on slow networks. Time each
+                // one to find out.
+                times.time_each_network = true;
+            }
+        }
+        times.clock_read = now;
+        YIELD_TIMES.set(Some(times));
+        Ok(())
+    }
+
+    /// Run pending signal handlers and let other threads run, if it is time.
+    fn yield_if_due(&self, py: Python<'_>, now: Instant) -> PyResult<()> {
+        let mut times = YIELD_TIMES.get().unwrap_or(YieldTimes::new(now));
+        let check_signals = now.saturating_duration_since(times.signal_check) >= YIELD_INTERVAL;
+        if check_signals {
+            times.signal_check = now;
+            // Store the time first, because a signal handler can iterate too.
+            YIELD_TIMES.set(Some(times));
+            run_signal_handlers(py)?;
+        }
+
+        let run = now.saturating_duration_since(times.run_start);
+        if run >= YIELD_INTERVAL && run >= self.release_interval(py)? {
+            py.detach(wait_without_gil);
+            // Do not count the time spent waiting for the GIL.
+            YIELD_TIMES.set(Some(YieldTimes {
+                signal_check: times.signal_check,
+                ..YieldTimes::new(Instant::now())
+            }));
+        }
+        Ok(())
+    }
+
+    /// How long the thread iterates before it releases the GIL. A longer
+    /// switch interval makes it longer, because each release can cost the
+    /// thread one switch interval for each waiting thread.
+    fn release_interval(&self, py: Python<'_>) -> PyResult<Duration> {
+        let interval = self.switch_intervals(py, SWITCH_INTERVALS_PER_RELEASE)?;
+        Ok(interval.map_or(YIELD_INTERVAL, |interval| interval.max(YIELD_INTERVAL)))
+    }
+
+    /// The time outside `__next__` that starts a new release interval.
+    fn gil_wait_gap(&self, py: Python<'_>) -> PyResult<Duration> {
+        let gap = self.switch_intervals(py, SWITCH_INTERVALS_PER_GIL_WAIT)?;
+        Ok(gap.map_or(MAX_GIL_WAIT_GAP, |gap| gap.min(MAX_GIL_WAIT_GAP)))
+    }
+
+    /// The length of `count` switch intervals, or `None` if the GIL is disabled.
+    fn switch_intervals(&self, py: Python<'_>, count: f64) -> PyResult<Option<Duration>> {
+        let Some(get_switch_interval) = &self.get_switch_interval else {
+            return Ok(None);
+        };
+        let switch_interval: f64 = get_switch_interval.call0(py)?.extract(py)?;
+        let interval =
+            Duration::try_from_secs_f64(count * switch_interval).unwrap_or(Duration::MAX);
+        Ok(Some(interval))
+    }
+
+    /// Advance the shared iterator by one step. Holds the lock only for the
+    /// Rust iteration and decoding, not while the network objects are built.
+    fn step(&self, py: Python<'_>) -> PyResult<Step> {
         let mut iter = match self.iter.try_lock() {
             Ok(guard) => guard,
             Err(TryLockError::Poisoned(_)) => return Err(poisoned_error()),
@@ -97,26 +244,89 @@ impl ReaderIterator {
             }
         };
         if self.failed.load(Ordering::Relaxed) {
-            return Ok(None);
+            return Ok(Step::Done);
         }
-        let next_item = {
+        let step = {
             let _held = HeldLock::new();
-            iter.next()
+            iter.step()
         };
-        if matches!(next_item, Some(Err(_))) {
+        if step.is_err() {
             self.failed.store(true, Ordering::Relaxed);
         }
         drop(iter);
-        match next_item {
-            Some(result) => result.map(Some).map_err(|err| iteration_error(py, err)),
-            None => Ok(None),
-        }
+        step.map_err(|err| iteration_error(py, err))
     }
+}
+
+/// Wait briefly while detached so another thread can acquire the GIL.
+fn wait_without_gil() {
+    // Do not sleep. A sleep can take many milliseconds longer than requested.
+    let start = Instant::now();
+    while start.elapsed() < GIL_RELEASE_TIME {
+        std::thread::yield_now();
+    }
+}
+
+/// Record when a timed network was complete, and choose when to read the clock
+/// next.
+fn note_network_complete() {
+    let Some(mut times) = YIELD_TIMES.get() else {
+        return;
+    };
+    let now = Instant::now();
+    if now.saturating_duration_since(times.clock_read) >= SLOW_NETWORK {
+        times.time_each_network = true;
+    }
+    times.clock_read = now;
+    YIELD_TIMES.set(Some(times));
+    if !times.time_each_network {
+        UNTIL_CLOCK_READ.set(NETWORKS_PER_CLOCK_READ - 1);
+    }
+}
+
+fn run_signal_handlers(py: Python<'_>) -> PyResult<()> {
+    // `Python::check_signals` would also run the garbage collector on Python
+    // 3.12 and later. That made `list()` of a large database more than twice as
+    // slow, because the collector checks all records in the list again.
+    // SAFETY: `py` shows that this thread is attached.
+    if unsafe { ffi::Py_MakePendingCalls() } != 0 {
+        return Err(PyErr::fetch(py));
+    }
+    Ok(())
 }
 
 thread_local! {
     /// How many `ReaderIterator` locks this thread holds.
     static HELD_LOCKS: Cell<usize> = const { Cell::new(0) };
+    /// How many networks this thread returns before it times one.
+    static UNTIL_CLOCK_READ: Cell<usize> = const { Cell::new(0) };
+    /// Set when this thread first reads the clock during iteration. All
+    /// iterators that the thread advances share these times.
+    static YIELD_TIMES: Cell<Option<YieldTimes>> = const { Cell::new(None) };
+}
+
+/// When a thread last did each step of letting other Python code run.
+#[derive(Clone, Copy)]
+struct YieldTimes {
+    /// When it last started or completed a timed network.
+    clock_read: Instant,
+    signal_check: Instant,
+    /// When the current release interval started.
+    run_start: Instant,
+    time_each_network: bool,
+    accepted_gaps: u8,
+}
+
+impl YieldTimes {
+    fn new(now: Instant) -> Self {
+        Self {
+            clock_read: now,
+            signal_check: now,
+            run_start: now,
+            time_each_network: false,
+            accepted_gaps: 0,
+        }
+    }
 }
 
 /// Counts a lock in `HELD_LOCKS` until dropped.
@@ -165,13 +375,39 @@ impl ReaderIterator {
     }
 
     fn __next__(&self, py: Python) -> PyResult<Option<(Py<PyAny>, Py<PyAny>)>> {
+        let timed = UNTIL_CLOCK_READ.get() == 0;
         let Some(next_item) = self.next_item(py)? else {
             return Ok(None);
         };
         let network_obj = self.cache.new_network(py, next_item.ip_net)?.unbind();
         let data_obj = next_item.data.into_py();
+        if timed {
+            note_network_complete();
+        }
 
         Ok(Some((network_obj, data_obj)))
+    }
+}
+
+static SYS_FUNCTIONS: PyOnceLock<SysFunctions> = PyOnceLock::new();
+
+/// Functions of the `sys` module. The extension looks them up when it loads,
+/// because code that iterates while Python shuts down cannot import `sys`.
+pub(crate) struct SysFunctions {
+    get_switch_interval: Py<PyAny>,
+    /// `None` before Python 3.13.
+    is_gil_enabled: Option<Py<PyAny>>,
+}
+
+impl SysFunctions {
+    pub(crate) fn get(py: Python<'_>) -> PyResult<&Self> {
+        SYS_FUNCTIONS.get_or_try_init(py, || {
+            let sys = py.import("sys")?;
+            Ok(Self {
+                get_switch_interval: sys.getattr("getswitchinterval")?.unbind(),
+                is_gil_enabled: sys.getattr_opt("_is_gil_enabled")?.map(Bound::unbind),
+            })
+        })
     }
 }
 
@@ -512,6 +748,14 @@ struct WithinResult {
     data: PyDecodedValue,
 }
 
+/// The outcome of one iteration step.
+enum Step {
+    Item(WithinResult),
+    /// The step used `VISIT_BUDGET` before it found a network.
+    Paused,
+    Done,
+}
+
 #[inline]
 fn process_within_lookup<S: AsRef<[u8]>>(
     lookup_result: maxminddb_crate::LookupResult<'_, S>,
@@ -532,11 +776,12 @@ fn process_within_lookup<S: AsRef<[u8]>>(
 }
 
 #[inline]
-fn next_within<S: AsRef<[u8]>>(
-    iter: &mut Within<'_, S>,
-) -> Option<Result<WithinResult, MaxMindDbError>> {
-    let result = iter.next()?;
-    Some(result.and_then(process_within_lookup))
+fn step_within<S: AsRef<[u8]>>(iter: &mut Within<'_, S>) -> Result<Step, MaxMindDbError> {
+    Ok(match iter.next_with_budget(VISIT_BUDGET)? {
+        WithinStep::Item(lookup) => Step::Item(process_within_lookup(lookup)?),
+        WithinStep::Paused => Step::Paused,
+        WithinStep::Done => Step::Done,
+    })
 }
 
 impl ReaderWithin {
@@ -567,10 +812,10 @@ impl ReaderWithin {
         }
     }
 
-    fn next(&mut self) -> Option<Result<WithinResult, maxminddb_crate::MaxMindDbError>> {
+    fn step(&mut self) -> Result<Step, MaxMindDbError> {
         match self {
-            ReaderWithin::Mmap(cell) => cell.with_dependent_mut(|_, iter| next_within(iter)),
-            ReaderWithin::Memory(cell) => cell.with_dependent_mut(|_, iter| next_within(iter)),
+            ReaderWithin::Mmap(cell) => cell.with_dependent_mut(|_, iter| step_within(iter)),
+            ReaderWithin::Memory(cell) => cell.with_dependent_mut(|_, iter| step_within(iter)),
         }
     }
 }

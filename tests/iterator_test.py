@@ -344,6 +344,93 @@ with maxminddb_rust.open_database(sys.argv[1]) as reader:
     )
 
 
+def test_iterator_works_in_finalizer_during_shutdown() -> None:
+    # Python clears the sys module before it runs this finalizer.
+    code = """
+import os
+import sys
+import time
+
+import maxminddb_rust
+
+
+class Drain:
+    def __init__(self, iterator):
+        self.iterator = iterator
+        self.write = os.write
+
+    def __del__(self):
+        count = 0
+        for _ in self.iterator:
+            count += 1
+        self.write(1, str(count).encode())
+
+
+reader = maxminddb_rust.open_database(sys.argv[1])
+print(len(list(reader)), flush=True)
+sys.drain = Drain(iter(reader))
+# Let the iterator become old enough to run signal handlers and other threads.
+time.sleep(0.05)
+"""
+    db_path = Path(__file__).parent / "data" / "test-data" / "GeoIP2-City-Test.mmdb"
+    result = subprocess.run(  # noqa: S603 - Fixed argument vector; no shell.
+        [sys.executable, "-c", code, str(db_path)],
+        capture_output=True,
+        check=True,
+        text=True,
+        timeout=60,
+    )
+    assert not result.stderr
+    expected, drained = result.stdout.splitlines()
+    assert drained == expected
+
+
+@pytest.mark.skipif(
+    not getattr(sys, "_is_gil_enabled", lambda: True)(),
+    reason="free-threaded Python blocks all imports before it runs the finalizer",
+)
+def test_iteration_can_start_in_finalizer_during_shutdown(tmp_path: Path) -> None:
+    # Python blocks the import of sys before it clears the globals of __main__.
+    # The finalizer is in another module, so its own globals still exist.
+    (tmp_path / "drain.py").write_text("""
+import os
+
+
+class Drain:
+    def __init__(self, reader):
+        self.reader = reader
+        self.write = os.write
+
+    def __del__(self):
+        count = 0
+        for _ in self.reader:
+            count += 1
+        self.write(1, str(count).encode())
+""")
+    script = tmp_path / "main.py"
+    script.write_text("""
+import sys
+
+import drain
+import maxminddb_rust
+
+reader = maxminddb_rust.open_database(sys.argv[1])
+print(len(list(reader)), flush=True)
+late = drain.Drain(reader)
+""")
+    db_path = Path(__file__).parent / "data" / "test-data" / "GeoIP2-City-Test.mmdb"
+    result = subprocess.run(  # noqa: S603 - Fixed argument vector; no shell.
+        [sys.executable, str(script), str(db_path)],
+        capture_output=True,
+        check=True,
+        text=True,
+        timeout=60,
+    )
+    assert not result.stderr
+    expected, drained = result.stdout.splitlines()
+    assert drained == expected
+
+
 @pytest.mark.parametrize(
     "mode",
     [maxminddb_rust.MODE_MMAP, maxminddb_rust.MODE_MEMORY],

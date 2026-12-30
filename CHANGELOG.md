@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Updated the Rust `maxminddb` crate from 0.34.1 to 0.35.0.
+- `list(reader)` can take longer on Python 3.12 and later if the program has
+  other Python threads. They now run during the iteration, and Python can then
+  run its garbage collector over the unfinished list. Without other threads, the
+  speed is unchanged.
+
+### Fixed
+
+- Iterating over a `Reader` from C code, as `list(reader)` does, now lets signal
+  handlers and other threads run, so Ctrl-C interrupts it. They previously
+  waited until the iteration ended. They also no longer wait for a long search
+  for the next network, which a crafted database can cause.
 
 ## [0.10.0] - 2026-12-23
 
