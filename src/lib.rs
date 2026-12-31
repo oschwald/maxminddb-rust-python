@@ -281,11 +281,9 @@ fn convert_prefix_len(queried_ip: IpAddr, network: ipnetwork::IpNetwork) -> usiz
 /// Iterating over a Reader raises InvalidDatabaseError if it finds corrupt
 /// data or visits too many search tree nodes. The iterator then stops.
 ///
-/// A crafted database of tens of megabytes can block one step for many
-/// seconds. Ctrl-C cannot interrupt that step, and other Python threads wait
-/// for it. On free-threaded Python, they can still wait, for example for a
-/// garbage collection. Iterate over an untrusted database in a separate
-/// process that you can stop.
+/// With a crafted database of tens of megabytes, one step can take many
+/// seconds. Signal handlers and other Python threads still run during that
+/// time, so Ctrl-C can interrupt it.
 #[pyclass(module = "maxminddb_rust")]
 struct Reader {
     reader: ArcSwapOption<ReaderSource>,
@@ -592,11 +590,9 @@ impl Reader {
     /// ipaddress.IPv6Network objects. Threads can share one iterator. Each
     /// network is then yielded to only one of them.
     ///
-    /// A crafted database of tens of megabytes can block one step for many
-    /// seconds. Ctrl-C cannot interrupt that step, and other Python threads wait
-    /// for it. On free-threaded Python, they can still wait, for example for a
-    /// garbage collection. Iterate over an untrusted database in a separate
-    /// process that you can stop.
+    /// With a crafted database of tens of megabytes, one step can take many
+    /// seconds. Signal handlers and other Python threads still run during that
+    /// time, so Ctrl-C can interrupt it.
     ///
     /// Returns:
     ///     An iterator yielding tuples of (network, record) for each entry.
@@ -941,6 +937,8 @@ fn open_database(database: &Bound<'_, PyAny>, mode: ModeArg) -> PyResult<Reader>
 /// Python module definition
 #[pymodule]
 fn maxminddb_rust(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
+    iterator::SysFunctions::get(_py)?;
+
     // Add classes
     m.add_class::<Reader>()?;
     m.add_class::<Metadata>()?;

@@ -83,8 +83,51 @@ def database(
     """
     # The last node points to the start of the data section, or to no data.
     leaf = node_count if record is None else node_count + 16
+    nodes = [(child, child) for child in [*range(1, node_count), leaf]]
+    return _database(nodes, record or b"", node_count, ip_version)
+
+
+def long_search_database(result_bits: int, search_bits: int) -> io.BytesIO:
+    """Build an IPv4 database with 2**result_bits networks that are far apart.
+
+    The search for each network visits 2**(search_bits - 1) search tree nodes.
+    Each network is the upper half of its /result_bits and maps to `True`.
+    """
+    # Pad the tree, so that the limit of 128 visits per node allows them all.
+    node_count = 2 ** (result_bits + search_bits) // 128 + 2**result_bits + 32
+    # A full tree of `result_bits` levels, whose leaves share the next node.
+    search = 2**result_bits - 1
+    nodes = [
+        (min(2 * node + 1, search), min(2 * node + 2, search)) for node in range(search)
+    ]
+    # That node has the record on the right, and a search without a result on
+    # the left. Each node of the search has the next node on both sides.
+    nodes.append((search + 1, node_count + 16))
+    nodes += [(node + 1,) * 2 for node in range(search + 1, search + search_bits - 1)]
+    nodes.append((node_count, node_count))
+    return _database(nodes, TRUE, node_count, 4)
+
+
+def mixed_record_database(small: bytes, large: bytes) -> io.BytesIO:
+    """Build a database with 2**9 networks, 15 small then 16 large in turn."""
+    inner = 2**9 - 1
+    node_count = inner + 64
+
+    def child(index: int) -> int:
+        if index < inner:
+            return index
+        is_small = (index - inner) % 31 < 15  # noqa: PLR2004 - See the docstring.
+        return node_count + 16 + (0 if is_small else len(small))
+
+    nodes = [(child(2 * node + 1), child(2 * node + 2)) for node in range(inner)]
+    return _database(nodes, small + large, node_count, 6)
+
+
+def _database(
+    nodes: list[tuple[int, int]], data: bytes, node_count: int, ip_version: int
+) -> io.BytesIO:
     tree = b"".join(
-        child.to_bytes(3, "big") * 2 for child in [*range(1, node_count), leaf]
+        left.to_bytes(3, "big") + right.to_bytes(3, "big") for left, right in nodes
     )
     metadata = mapping(
         {
@@ -100,7 +143,11 @@ def database(
         }
     )
     return io.BytesIO(
-        tree + bytes(16) + (record or b"") + b"\xab\xcd\xefMaxMind.com" + metadata
+        tree.ljust(node_count * 6, b"\0")
+        + bytes(16)
+        + data
+        + b"\xab\xcd\xefMaxMind.com"
+        + metadata
     )
 
 
